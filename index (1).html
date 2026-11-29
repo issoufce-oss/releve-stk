@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ed6b00">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon-192.png">
+  <title>Relevé STKA / STKB</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f2f5f8; padding: 18px; margin: 0; }
+    .container { max-width: 450px; margin: auto; background: white; padding: 22px; border-radius: 14px; }
+    h2 { color: #ed6b00; text-align: center; margin-top: 0; }
+    label { display: block; margin-top: 15px; font-weight: bold; }
+    input { box-sizing: border-box; width: 100%; padding: 13px; margin-top: 6px;
+            border: 1px solid #ccc; border-radius: 8px; font-size: 16px; }
+    button { width: 100%; padding: 15px; margin-top: 22px; border: 0; border-radius: 8px;
+             background: #ed6b00; color: white; font-size: 17px; font-weight: bold; }
+    button:disabled { opacity: .6; }
+    #retry { background: #555; margin-top: 10px; padding: 11px; font-size: 15px; display: none; }
+    #status { margin-top: 15px; text-align: center; min-height: 22px; }
+    #etat { margin-top: 12px; text-align: center; font-size: 14px; color: #555; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>RELEVÉ STKA / STKB</h2>
+    <p style="text-align:center">TID - BOUNDIALI</p>
+
+    <form id="form">
+      <label>Nom</label>
+      <input name="nom" required>
+
+      <label>Prénom</label>
+      <input name="prenom" required>
+
+      <label>Numéro personnel</label>
+      <input name="personnel" type="tel" required>
+
+      <label>Ville</label>
+      <input name="ville" required>
+
+      <label>Numéro STKA</label>
+      <input name="stka" required>
+
+      <label>Numéro STKB</label>
+      <input name="stkb" required>
+
+      <label>Quartier / Localité</label>
+      <input name="localite" required>
+
+      <button type="submit" id="btn">ENREGISTRER LE RELEVÉ</button>
+    </form>
+
+    <button id="retry" type="button">ENVOYER MAINTENANT</button>
+    <div id="status"></div>
+    <div id="etat"></div>
+  </div>
+
+<script>
+  // URL de ton déploiement Apps Script (doit se terminer par /exec)
+  const URL_SCRIPT = "https://script.google.com/macros/s/AKfycbzecv_F58p2N-d23hvs1Q9BBHuOFfg4_kQ6PcfhdJbzFzSD09PL6Kr1IyQOKrZHoW2n/exec";
+  const CLE = "stk_file_attente";
+
+  const form = document.getElementById("form");
+  const status = document.getElementById("status");
+  const etat = document.getElementById("etat");
+  const btn = document.getElementById("btn");
+  const retry = document.getElementById("retry");
+  let envoiEnCours = false;
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+  function lireFile() {
+    try { return JSON.parse(localStorage.getItem(CLE) || "[]"); } catch (e) { return []; }
+  }
+  function ecrireFile(f) { localStorage.setItem(CLE, JSON.stringify(f)); }
+
+  function majEtat() {
+    const n = lireFile().length;
+    etat.textContent = (navigator.onLine ? "🟢 En ligne" : "🔴 Hors-ligne") +
+      (n ? " — " + n + " relevé(s) en attente d'envoi" : " — aucun relevé en attente");
+    retry.style.display = n ? "block" : "none";
+  }
+
+  async function synchroniser() {
+    if (envoiEnCours || !navigator.onLine) { majEtat(); return; }
+    envoiEnCours = true;
+    let file = lireFile();
+    let envoyes = 0;
+    let erreur = "";
+    for (const r of [...file]) {
+      try {
+        const rep = await fetch(URL_SCRIPT, { method: "POST", body: JSON.stringify(r) });
+        const texte = await rep.text();
+        let res;
+        try { res = JSON.parse(texte); }
+        catch (e) { throw new Error("Réponse inattendue du serveur (code " + rep.status + "). Le script Apps Script n'est probablement pas à jour ou pas déployé pour Tout le monde."); }
+        if (res.ok) {
+          file = file.filter(x => x.id !== r.id);
+          ecrireFile(file);
+          envoyes++;
+        } else {
+          erreur = "Erreur du serveur : " + (res.error || "inconnue");
+          break;
+        }
+      } catch (e) {
+        erreur = (e.message && e.message.indexOf("Réponse inattendue") === 0)
+          ? e.message
+          : "Impossible de joindre le serveur (" + (e.message || "réseau") + "). Vérifie l'URL et l'accès « Tout le monde ».";
+        break;
+      }
+    }
+    envoiEnCours = false;
+    if (envoyes) status.textContent = "✔ " + envoyes + " relevé(s) envoyé(s) à la base.";
+    if (erreur) status.textContent = "⚠ " + erreur;
+    majEtat();
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+
+    if (!navigator.geolocation) {
+      status.textContent = "GPS non disponible sur ce téléphone.";
+      return;
+    }
+
+    btn.disabled = true;
+    status.textContent = "Récupération de la position GPS...";
+
+    navigator.geolocation.getCurrentPosition(
+      function (position) {
+        const data = Object.fromEntries(new FormData(form));
+        data.latitude = position.coords.latitude;
+        data.longitude = position.coords.longitude;
+        data.precision = Math.round(position.coords.accuracy);
+        data.id = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+        data.date = new Date().toISOString();
+
+        const file = lireFile();
+        file.push(data);
+        ecrireFile(file);
+
+        form.reset();
+        btn.disabled = false;
+        status.textContent = navigator.onLine
+          ? "Relevé enregistré, envoi en cours..."
+          : "Relevé enregistré sur le téléphone. Il sera envoyé dès le retour du réseau.";
+        majEtat();
+        synchroniser();
+      },
+      function () {
+        btn.disabled = false;
+        status.textContent = "Position GPS impossible. Active la localisation et autorise le navigateur.";
+      },
+      { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 }
+    );
+  });
+
+  retry.addEventListener("click", synchroniser);
+  window.addEventListener("online", synchroniser);
+  window.addEventListener("offline", majEtat);
+  setInterval(synchroniser, 60000);
+  majEtat();
+  synchroniser();
+</script>
+</body>
+</html>
